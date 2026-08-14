@@ -146,12 +146,18 @@ internal class LKAudioSwitchManager(private val context: Context) {
 
   /** Final cleanup when the plugin detaches. The manager must not be used after this. */
   @Synchronized
-  fun dispose() {
-    handler.post {
+  fun dispose(completion: (Throwable?) -> Unit = {}) {
+    val accepted = handler.post {
+      val failure = runCatching {
       audioSwitch?.stop()
       audioSwitch = null
       isActive = false
+      }.exceptionOrNull()
+      completion(failure)
       thread.quitSafely()
+    }
+    if (!accepted) {
+      completion(IllegalStateException("LiveKit audio lifecycle worker is unavailable"))
     }
   }
 

@@ -281,6 +281,17 @@ class AudioManager {
     }
   }
 
+  /// Fails if the most recently detached Flutter engine did not completely
+  /// retire its native RTC resources and platform audio lifecycle.
+  ///
+  /// Call this before a replacement composition acquires RTC or media usage.
+  /// It does not select, activate, or configure an audio device.
+  @experimental
+  Future<int> awaitPreviousFlutterEngineRetirement() async {
+    if (!lkPlatformIs(PlatformType.android)) return 0;
+    return Native.awaitPreviousFlutterEngineRetirement();
+  }
+
   /// Prefers routing audio output to/from the speaker.
   ///
   /// By default a connected wired/Bluetooth headset still takes priority even

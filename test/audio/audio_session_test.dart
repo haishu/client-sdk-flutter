@@ -663,6 +663,30 @@ void main() {
       );
     });
 
+    test('returns previous Flutter engine retirement evidence', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        Native.channel,
+        (call) async {
+          expect(call.method, 'awaitPreviousFlutterEngineRetirement');
+          return 7;
+        },
+      );
+
+      expect(await Native.awaitPreviousFlutterEngineRetirement(), 7);
+    });
+
+    test('propagates previous Flutter engine retirement failures', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        Native.channel,
+        (call) async => throw PlatformException(code: 'engine_retirement_failed'),
+      );
+
+      await expectLater(
+        Native.awaitPreviousFlutterEngineRetirement(),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+
     test('passes forced speaker routing to automatic Apple configuration', () async {
       final result = await Native.configureAudio(
         native_audio.NativeAudioConfiguration(

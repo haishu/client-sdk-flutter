@@ -183,6 +183,11 @@ class Native {
   @internal
   static Future<void> stopAndroidAudioSession() => channel.invokeMethod<void>('stopAndroidAudioSession');
 
+  /// Wait for completion evidence from the most recently detached Flutter engine.
+  @internal
+  static Future<int> awaitPreviousFlutterEngineRetirement() async =>
+      await channel.invokeMethod<int>('awaitPreviousFlutterEngineRetirement') ?? 0;
+
   /// Deactivate LiveKit's Apple audio session.
   @internal
   static Future<void> deactivateAppleAudioSession() async {

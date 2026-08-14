@@ -41,10 +41,17 @@ import org.webrtc.audio.AudioProcessingOptionsResult
 import org.webrtc.audio.AudioProcessingState
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /** LiveKitPlugin */
 class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
+  companion object {
+    private val compositionRetirementLock = Any()
+    private var latestRetiredEngineEpoch = 0L
+    private var latestRetirementFailure: Throwable? = null
+  }
   private var audioProcessors = mutableMapOf<String, AudioProcessors>()
   private var flutterWebRTCPlugin = FlutterWebRTCPlugin.sharedSingleton
   private var binaryMessenger: BinaryMessenger? = null
@@ -464,6 +471,22 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
         }
       }
 
+      "awaitPreviousFlutterEngineRetirement" -> {
+        val evidence = synchronized(compositionRetirementLock) {
+          Pair(latestRetiredEngineEpoch, latestRetirementFailure)
+        }
+        val failure = evidence.second
+        if (failure == null) {
+          result.success(evidence.first)
+        } else {
+          result.error(
+            "engine_retirement_failed",
+            failure.message ?: "Previous Flutter engine RTC retirement failed",
+            mapOf("engineEpoch" to evidence.first),
+          )
+        }
+      }
+
       "setAndroidSpeakerphoneOn" -> {
         val enable = call.argument<Boolean>("enable") ?: false
         val force = call.argument<Boolean>("force") ?: false
@@ -490,7 +513,25 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
   override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
     channel.setMethodCallHandler(null)
 
-    audioSwitchManager?.dispose()
+    val rtcRetirement = flutterWebRTCPlugin.retireEngineResources()
+    var retirementFailure = rtcRetirement.failure
+    val manager = audioSwitchManager
+    if (manager != null) {
+      val completion = CountDownLatch(1)
+      manager.dispose { error ->
+        if (retirementFailure == null) retirementFailure = error
+        completion.countDown()
+      }
+      if (!completion.await(5, TimeUnit.SECONDS) && retirementFailure == null) {
+        retirementFailure = IllegalStateException("Timed out retiring LiveKit audio lifecycle")
+      }
+    }
+    synchronized(compositionRetirementLock) {
+      if (rtcRetirement.engineEpoch >= latestRetiredEngineEpoch) {
+        latestRetiredEngineEpoch = rtcRetirement.engineEpoch
+        latestRetirementFailure = retirementFailure
+      }
+    }
     audioSwitchManager = null
 
     audioDeviceModuleExecutor?.shutdown()
