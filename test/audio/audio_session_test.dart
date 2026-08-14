@@ -647,6 +647,22 @@ void main() {
       expect(calls[1].arguments, <String, dynamic>{});
     });
 
+    test('propagates Android audio lifecycle failures', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        Native.channel,
+        (call) async => throw PlatformException(code: 'audio_lifecycle_failed'),
+      );
+
+      await expectLater(
+        Native.configureAndroidAudioSession(<String, dynamic>{}),
+        throwsA(isA<PlatformException>()),
+      );
+      await expectLater(
+        Native.stopAndroidAudioSession(),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+
     test('passes forced speaker routing to automatic Apple configuration', () async {
       final result = await Native.configureAudio(
         native_audio.NativeAudioConfiguration(

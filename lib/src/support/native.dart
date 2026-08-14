@@ -176,23 +176,12 @@ class Native {
 
   /// Configure and activate LiveKit's Android audio session (mode/focus/routing).
   @internal
-  static Future<void> configureAndroidAudioSession(Map<String, dynamic> configuration) async {
-    try {
-      await channel.invokeMethod<void>('configureAndroidAudioSession', configuration);
-    } catch (error) {
-      logger.warning('configureAndroidAudioSession did throw $error');
-    }
-  }
+  static Future<void> configureAndroidAudioSession(Map<String, dynamic> configuration) =>
+      channel.invokeMethod<void>('configureAndroidAudioSession', configuration);
 
   /// Deactivate LiveKit's Android audio session (release focus, restore mode).
   @internal
-  static Future<void> stopAndroidAudioSession() async {
-    try {
-      await channel.invokeMethod<void>('stopAndroidAudioSession');
-    } catch (error) {
-      logger.warning('stopAndroidAudioSession did throw $error');
-    }
-  }
+  static Future<void> stopAndroidAudioSession() => channel.invokeMethod<void>('stopAndroidAudioSession');
 
   /// Deactivate LiveKit's Apple audio session.
   @internal

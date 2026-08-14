@@ -28,6 +28,21 @@ import com.twilio.audioswitch.AudioSwitch
 import com.twilio.audioswitch.CommDeviceAudioSwitch
 import com.twilio.audioswitch.LegacyAudioSwitch
 
+internal class AudioLifecycleOperationQueue(
+  private val post: (Runnable) -> Boolean,
+) {
+  fun submit(operation: () -> Unit, completion: (Throwable?) -> Unit) {
+    val accepted = post(
+      Runnable {
+        completion(runCatching(operation).exceptionOrNull())
+      }
+    )
+    if (!accepted) {
+      completion(IllegalStateException("LiveKit audio lifecycle worker is unavailable"))
+    }
+  }
+}
+
 /**
  * Manages the Android platform audio session (audio mode, audio focus, and
  * output routing) for the LiveKit Flutter SDK, built on top of [AudioSwitch].
@@ -46,6 +61,7 @@ internal class LKAudioSwitchManager(private val context: Context) {
   // queued lifecycle work stays serialized on this thread.
   private val thread = HandlerThread("LKAudioSwitchThread").also { it.start() }
   private val handler = Handler(thread.looper)
+  private val operations = AudioLifecycleOperationQueue(handler::post)
 
   private var audioSwitch: AbstractAudioSwitch? = null
   private var isActive = false
@@ -69,7 +85,10 @@ internal class LKAudioSwitchManager(private val context: Context) {
    * activate() time trigger a deactivate and activate cycle so they apply live.
    */
   @Synchronized
-  fun configure(configuration: Map<String, Any?>) {
+  fun configureAndStart(
+    configuration: Map<String, Any?>,
+    completion: (Throwable?) -> Unit = {},
+  ) {
     val previous = sessionConfigSnapshot()
     (configuration["manageAudioFocus"] as? Boolean)?.let { manageAudioFocus = it }
     audioModeForName(configuration["androidAudioMode"] as? String)?.let { audioMode = it }
@@ -82,8 +101,8 @@ internal class LKAudioSwitchManager(private val context: Context) {
     val sessionConfigChanged = sessionConfig != previous
     val speakerRouting = speakerRoutingSnapshot()
 
-    handler.post {
-      val switch = audioSwitch ?: return@post
+    operations.submit({
+      val switch = audioSwitch ?: createSwitch(sessionConfig, speakerRouting).also { audioSwitch = it }
       applyConfiguration(switch, sessionConfig)
       // AudioSwitch applies the audio mode, focus, and attributes at activate()
       // time, so a live reconfiguration (e.g. communication to media) needs a
@@ -94,7 +113,12 @@ internal class LKAudioSwitchManager(private val context: Context) {
         switch.activate()
         applySpeakerRouting(switch, speakerRouting)
       }
-    }
+      if (!isActive) {
+        switch.activate()
+        applySpeakerRouting(switch, speakerRouting)
+        isActive = true
+      }
+    }, completion)
   }
 
   // Snapshot of the AudioSwitch properties applied only at activate() time, used
@@ -110,29 +134,14 @@ internal class LKAudioSwitchManager(private val context: Context) {
     forceHandleAudioRouting = forceHandleAudioRouting,
   )
 
-  /** Create (if needed) and activate the audio session: acquire focus, set mode and routing. */
-  @Synchronized
-  fun start() {
-    val sessionConfig = sessionConfigSnapshot()
-    val speakerRouting = speakerRoutingSnapshot()
-    handler.post {
-      val switch = audioSwitch ?: createSwitch(sessionConfig, speakerRouting).also { audioSwitch = it }
-      if (!isActive) {
-        switch.activate()
-        applySpeakerRouting(switch, speakerRouting)
-        isActive = true
-      }
-    }
-  }
-
   /** Deactivate and tear down the audio session: release focus and restore the previous mode. */
   @Synchronized
-  fun stop() {
-    handler.post {
+  fun stop(completion: (Throwable?) -> Unit = {}) {
+    operations.submit({
       audioSwitch?.stop()
       audioSwitch = null
       isActive = false
-    }
+    }, completion)
   }
 
   /** Final cleanup when the plugin detaches. The manager must not be used after this. */

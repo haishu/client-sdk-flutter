@@ -443,14 +443,25 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
       "configureAndroidAudioSession" -> {
         @Suppress("UNCHECKED_CAST")
         val configuration = call.arguments as? Map<String, Any?> ?: emptyMap()
-        audioSwitchManager?.configure(configuration)
-        audioSwitchManager?.start()
-        result.success(null)
+        val manager = audioSwitchManager
+        if (manager == null) {
+          result.error("audio_lifecycle_unavailable", "LiveKit audio lifecycle is unavailable", null)
+          return
+        }
+        manager.configureAndStart(configuration) { error ->
+          completeAudioLifecycleResult(result, error)
+        }
       }
 
       "stopAndroidAudioSession" -> {
-        audioSwitchManager?.stop()
-        result.success(null)
+        val manager = audioSwitchManager
+        if (manager == null) {
+          result.error("audio_lifecycle_unavailable", "LiveKit audio lifecycle is unavailable", null)
+          return
+        }
+        manager.stop { error ->
+          completeAudioLifecycleResult(result, error)
+        }
       }
 
       "setAndroidSpeakerphoneOn" -> {
@@ -462,6 +473,16 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
 
       else -> {
         result.notImplemented()
+      }
+    }
+  }
+
+  private fun completeAudioLifecycleResult(result: Result, error: Throwable?) {
+    mainHandler.post {
+      if (error == null) {
+        result.success(null)
+      } else {
+        result.error("audio_lifecycle_failed", error.message ?: "LiveKit audio lifecycle failed", null)
       }
     }
   }
