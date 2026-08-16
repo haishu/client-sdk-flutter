@@ -14,6 +14,7 @@
 
 import 'dart:async';
 
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
 import '../logger.dart';
@@ -81,6 +82,8 @@ class AudioManager {
   bool _forceSpeakerOutput = false;
   bool _isPlayoutEnabled = false;
   bool _isRecordingEnabled = false;
+  AudioEngineAvailability _androidEngineAvailability = AudioEngineAvailability.defaultAvailability;
+  Future<void> _androidEngineAvailabilityTransition = Future<void>.value();
   final StreamController<AudioEngineState> _audioEngineStateController = StreamController<AudioEngineState>.broadcast();
 
   AudioSessionOptions get options => _options;
@@ -124,6 +127,8 @@ class AudioManager {
     _forceSpeakerOutput = false;
     _isPlayoutEnabled = false;
     _isRecordingEnabled = false;
+    _androidEngineAvailability = AudioEngineAvailability.defaultAvailability;
+    _androidEngineAvailabilityTransition = Future<void>.value();
   }
 
   /// Invoked from native when the WebRTC audio engine's playout/recording state
@@ -210,8 +215,8 @@ class AudioManager {
   /// with [AudioSessionManagementMode.externalCallSystem] so LiveKit never
   /// activates the session itself.
   ///
-  /// iOS/macOS only. A no-op elsewhere, so it is always safe to call from
-  /// cross-platform code.
+  /// On Android only output availability is applied; input availability remains
+  /// unchanged. On other non-Apple platforms this is a no-op.
   ///
   /// Throws if the native side rejects the change, so callers never assume
   /// the engine is gated when it is not.
@@ -219,11 +224,22 @@ class AudioManager {
   /// Experimental: this API may change in a future release.
   @experimental
   Future<void> setEngineAvailability(AudioEngineAvailability availability) async {
-    if (!lkPlatformIsApple()) return;
-    await Native.setEngineAvailability(
-      isInputAvailable: availability.isInputAvailable,
-      isOutputAvailable: availability.isOutputAvailable,
-    );
+    if (lkPlatformIs(PlatformType.android)) {
+      final next = _androidEngineAvailabilityTransition.then((_) async {
+        if (_androidEngineAvailability.isOutputAvailable == availability.isOutputAvailable) return;
+        await rtc.NativeAudioManagement.setAudioPlayoutEnabled(availability.isOutputAvailable);
+        _androidEngineAvailability = availability;
+      });
+      _androidEngineAvailabilityTransition = next.catchError((_) {});
+      await next;
+      return;
+    }
+    if (lkPlatformIsApple()) {
+      await Native.setEngineAvailability(
+        isInputAvailable: availability.isInputAvailable,
+        isOutputAvailable: availability.isOutputAvailable,
+      );
+    }
   }
 
   /// Selects whether LiveKit manages the platform audio session automatically.
