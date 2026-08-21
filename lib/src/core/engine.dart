@@ -167,6 +167,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   final TTLMap<String, int> _reliableReceivedState = TTLMap<String, int>(30000);
   bool _isReconnecting = false;
 
+  int _audioCompositionGeneration = 0;
+
+  @internal
+  int get audioCompositionGeneration => _audioCompositionGeneration;
+
   Completer<void>? _publisherConnectionCompleter;
 
   String? _reliableParticipantKey(lk_models.DataPacket packet) {
@@ -225,6 +230,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     FastConnectOptions? fastConnectOptions,
     RegionUrlProvider? regionUrlProvider,
   }) async {
+    _audioCompositionGeneration += 1;
     this.url = url;
     this.token = token;
     // update new options (if exists)
@@ -285,6 +291,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // resets internal state to a re-usable state
   Future<void> cleanUp() async {
     logger.fine('[$objectId] cleanUp()');
+
+    _audioCompositionGeneration += 1;
 
     await publisher?.dispose();
     publisher = null;

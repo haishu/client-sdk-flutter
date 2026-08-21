@@ -84,10 +84,14 @@ class AudioManager {
   bool _isRecordingEnabled = false;
   AudioEngineAvailability _androidEngineAvailability = AudioEngineAvailability.defaultAvailability;
   Future<void> _androidEngineAvailabilityTransition = Future<void>.value();
+  int _androidAudioOutputGeneration = 1;
   final StreamController<AudioEngineState> _audioEngineStateController = StreamController<AudioEngineState>.broadcast();
 
   AudioSessionOptions get options => _options;
   AudioSessionManagementMode get managementMode => _managementMode;
+
+  @internal
+  int get androidAudioOutputGeneration => _androidAudioOutputGeneration;
 
   /// Whether the speaker is the preferred audio output.
   bool get isSpeakerOutputPreferred => _preferSpeakerOutput;
@@ -129,6 +133,7 @@ class AudioManager {
     _isRecordingEnabled = false;
     _androidEngineAvailability = AudioEngineAvailability.defaultAvailability;
     _androidEngineAvailabilityTransition = Future<void>.value();
+    _androidAudioOutputGeneration = 1;
   }
 
   /// Invoked from native when the WebRTC audio engine's playout/recording state
@@ -229,6 +234,7 @@ class AudioManager {
         if (_androidEngineAvailability.isOutputAvailable == availability.isOutputAvailable) return;
         await rtc.NativeAudioManagement.setAudioPlayoutEnabled(availability.isOutputAvailable);
         _androidEngineAvailability = availability;
+        _androidAudioOutputGeneration += 1;
       });
       _androidEngineAvailabilityTransition = next.catchError((_) {});
       await next;

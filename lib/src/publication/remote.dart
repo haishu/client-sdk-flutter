@@ -15,10 +15,12 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart' hide ConnectionState;
 
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
+import '../audio/audio_manager.dart';
 import '../core/signal_client.dart';
 import '../events.dart';
 import '../extensions.dart';
@@ -27,6 +29,7 @@ import '../participant/remote.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../track/local/local.dart';
+import '../track/remote/audio.dart';
 import '../track/remote/remote.dart';
 import '../track/remote/video.dart';
 import '../types/other.dart';
@@ -35,12 +38,24 @@ import '../utils.dart';
 import 'track_publication.dart';
 import 'track_settings.dart';
 
+/// Result of awaiting terminal playout for one current remote audio
+/// publication.
+enum RemoteAudioPlayoutDrainResult {
+  drained,
+  aborted,
+  stale,
+  timeout,
+  failed,
+}
+
 /// Represents a track publication from a RemoteParticipant. Provides methods to
 /// control if we should subscribe to the track, and its quality (for video).
 class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> {
   /// The [RemoteParticipant] this [RemoteTrackPublication] belongs to.
   @override
   final RemoteParticipant participant;
+
+  int _receiverGeneration = 0;
 
   bool get enabled => !resolveDisabled(
         enabledPreference: _enabledPreference,
@@ -125,6 +140,9 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
     required lk_models.TrackInfo info,
     T? track,
   }) : super(info: info, track: track) {
+    if (track != null) {
+      _receiverGeneration = 1;
+    }
     logger.fine('RemoteTrackPublication.init track: $track, info: $info');
 
     // register dispose func
@@ -225,6 +243,12 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
   @override
   Future<bool> updateTrack(covariant T? newValue) async {
     logger.fine('RemoteTrackPublication.updateTrack track: $newValue');
+    if (track != newValue) {
+      // Invalidate terminal waiters before awaited disposal of the old track.
+      // Otherwise an old receiver could report drained during the replacement
+      // window while the publication still exposes its previous identity.
+      _receiverGeneration += 1;
+    }
     final didUpdate = await super.updateTrack(newValue);
 
     if (didUpdate) {
@@ -274,6 +298,53 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
     }
 
     return didUpdate;
+  }
+
+  /// Awaits audible terminal playout for this publication's current Android
+  /// remote audio receiver.
+  ///
+  /// A drained native result is accepted only while the publication, receiver,
+  /// Room composition and audio-output generations remain unchanged.
+  Future<RemoteAudioPlayoutDrainResult> awaitTerminalAudioPlayout({
+    required Duration timeout,
+  }) async {
+    final currentTrack = track;
+    if (isDisposed ||
+        currentTrack is! RemoteAudioTrack ||
+        currentTrack.receiver == null ||
+        participant.room.connectionState != ConnectionState.connected) {
+      return RemoteAudioPlayoutDrainResult.stale;
+    }
+
+    final currentReceiver = currentTrack.receiver!;
+    final receiverGeneration = _receiverGeneration;
+    final engineGeneration = participant.room.engine.audioCompositionGeneration;
+    final outputGeneration = AudioManager.instance.androidAudioOutputGeneration;
+
+    final result = await rtc.awaitRemoteAudioReceiverPlayout(
+      currentReceiver,
+      receiverGeneration: receiverGeneration,
+      audioOutputGeneration: outputGeneration,
+      timeout: timeout,
+    );
+
+    if (isDisposed ||
+        !identical(track, currentTrack) ||
+        !identical(currentTrack.receiver, currentReceiver) ||
+        _receiverGeneration != receiverGeneration ||
+        participant.room.engine.audioCompositionGeneration != engineGeneration ||
+        AudioManager.instance.androidAudioOutputGeneration != outputGeneration ||
+        participant.room.connectionState != ConnectionState.connected) {
+      return RemoteAudioPlayoutDrainResult.stale;
+    }
+
+    return switch (result) {
+      rtc.ReceiverPlayoutDrainResult.drained => RemoteAudioPlayoutDrainResult.drained,
+      rtc.ReceiverPlayoutDrainResult.aborted => RemoteAudioPlayoutDrainResult.aborted,
+      rtc.ReceiverPlayoutDrainResult.stale => RemoteAudioPlayoutDrainResult.stale,
+      rtc.ReceiverPlayoutDrainResult.timeout => RemoteAudioPlayoutDrainResult.timeout,
+      rtc.ReceiverPlayoutDrainResult.failed => RemoteAudioPlayoutDrainResult.failed,
+    };
   }
 
   bool _isManualOperationAllowed() {

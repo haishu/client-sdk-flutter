@@ -15,6 +15,7 @@
 @Timeout(Duration(seconds: 10))
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -236,6 +237,156 @@ void main() {
       expect(manualSettings.quality, lk_models.VideoQuality.LOW);
     });
   });
+
+  group('terminal audio playout', () {
+    test('returns drained for the unchanged current receiver generation', () async {
+      final participant = room.remoteParticipants.values.first;
+      const sid = 'TR_remote_audio_drain';
+      final pub = RemoteTrackPublication<RemoteAudioTrack>(
+        participant: participant,
+        info: lk_models.TrackInfo(
+          sid: sid,
+          name: 'audio',
+          type: lk_models.TrackType.AUDIO,
+        ),
+      );
+      addTearDown(() async => await pub.dispose());
+
+      final stream = _FakeMediaStream('stream-$sid');
+      final mediaTrack = _FakeMediaStreamTrack(id: sid, kind: 'audio');
+      final receiver = _FakePlayoutReceiver(mediaTrack);
+      await pub.updateTrack(RemoteAudioTrack(
+        TrackSource.microphone,
+        stream,
+        mediaTrack,
+        receiver: receiver,
+      ));
+
+      final result = await pub.awaitTerminalAudioPlayout(timeout: const Duration(seconds: 1));
+
+      expect(result, RemoteAudioPlayoutDrainResult.drained);
+      expect(receiver.receiverGeneration, 1);
+      expect(receiver.audioOutputGeneration, greaterThan(0));
+    });
+
+    test('rejects drained when the receiver is replaced while awaiting', () async {
+      final participant = room.remoteParticipants.values.first;
+      const sid = 'TR_remote_audio_stale';
+      final pub = RemoteTrackPublication<RemoteAudioTrack>(
+        participant: participant,
+        info: lk_models.TrackInfo(
+          sid: sid,
+          name: 'audio',
+          type: lk_models.TrackType.AUDIO,
+        ),
+      );
+      addTearDown(() async => await pub.dispose());
+
+      final firstStream = _FakeMediaStream('stream-$sid-1');
+      final firstMediaTrack = _FakeMediaStreamTrack(id: '$sid-1', kind: 'audio');
+      final firstReceiver = _FakePlayoutReceiver.pending(firstMediaTrack);
+      await pub.updateTrack(RemoteAudioTrack(
+        TrackSource.microphone,
+        firstStream,
+        firstMediaTrack,
+        receiver: firstReceiver,
+      ));
+
+      final pending = pub.awaitTerminalAudioPlayout(timeout: const Duration(seconds: 1));
+      final secondMediaTrack = _FakeMediaStreamTrack(id: '$sid-2', kind: 'audio');
+      await pub.updateTrack(RemoteAudioTrack(
+        TrackSource.microphone,
+        _FakeMediaStream('stream-$sid-2'),
+        secondMediaTrack,
+        receiver: _FakePlayoutReceiver(secondMediaTrack),
+      ));
+      firstReceiver.complete(rtc.ReceiverPlayoutDrainResult.drained);
+
+      expect(await pending, RemoteAudioPlayoutDrainResult.stale);
+    });
+
+    test('preserves every non-drained native result', () async {
+      final participant = room.remoteParticipants.values.first;
+      const cases = <rtc.ReceiverPlayoutDrainResult, RemoteAudioPlayoutDrainResult>{
+        rtc.ReceiverPlayoutDrainResult.aborted: RemoteAudioPlayoutDrainResult.aborted,
+        rtc.ReceiverPlayoutDrainResult.stale: RemoteAudioPlayoutDrainResult.stale,
+        rtc.ReceiverPlayoutDrainResult.timeout: RemoteAudioPlayoutDrainResult.timeout,
+        rtc.ReceiverPlayoutDrainResult.failed: RemoteAudioPlayoutDrainResult.failed,
+      };
+
+      for (final entry in cases.entries) {
+        final sid = 'TR_remote_audio_${entry.key.name}';
+        final mediaTrack = _FakeMediaStreamTrack(id: sid, kind: 'audio');
+        final pub = RemoteTrackPublication<RemoteAudioTrack>(
+          participant: participant,
+          info: lk_models.TrackInfo(
+            sid: sid,
+            name: 'audio',
+            type: lk_models.TrackType.AUDIO,
+          ),
+        );
+        await pub.updateTrack(RemoteAudioTrack(
+          TrackSource.microphone,
+          _FakeMediaStream('stream-$sid'),
+          mediaTrack,
+          receiver: _FakePlayoutReceiver(mediaTrack, result: entry.key),
+        ));
+
+        expect(
+          await pub.awaitTerminalAudioPlayout(timeout: const Duration(seconds: 1)),
+          entry.value,
+        );
+        await pub.dispose();
+      }
+    });
+  });
+}
+
+class _FakePlayoutReceiver implements rtc.RTCRtpReceiver, rtc.ReceiverPlayoutDrainCapability {
+  final rtc.MediaStreamTrack _track;
+  final Completer<rtc.ReceiverPlayoutDrainResult>? _pending;
+  final rtc.ReceiverPlayoutDrainResult _result;
+
+  int? receiverGeneration;
+  int? audioOutputGeneration;
+
+  @override
+  dynamic Function(rtc.RTCRtpReceiver, rtc.RTCRtpMediaType)? onFirstPacketReceived;
+
+  _FakePlayoutReceiver(
+    this._track, {
+    rtc.ReceiverPlayoutDrainResult result = rtc.ReceiverPlayoutDrainResult.drained,
+  })  : _result = result,
+        _pending = null;
+
+  _FakePlayoutReceiver.pending(this._track)
+      : _result = rtc.ReceiverPlayoutDrainResult.drained,
+        _pending = Completer<rtc.ReceiverPlayoutDrainResult>();
+
+  void complete(rtc.ReceiverPlayoutDrainResult result) => _pending!.complete(result);
+
+  @override
+  Future<rtc.ReceiverPlayoutDrainResult> awaitReceiverPlayout({
+    required int receiverGeneration,
+    required int audioOutputGeneration,
+    required Duration timeout,
+  }) {
+    this.receiverGeneration = receiverGeneration;
+    this.audioOutputGeneration = audioOutputGeneration;
+    return _pending?.future ?? Future.value(_result);
+  }
+
+  @override
+  Future<List<rtc.StatsReport>> getStats() async => [];
+
+  @override
+  rtc.RTCRtpParameters get parameters => throw UnimplementedError();
+
+  @override
+  String get receiverId => 'fake-receiver';
+
+  @override
+  rtc.MediaStreamTrack get track => _track;
 }
 
 class _FakeMediaStream extends rtc.MediaStream {
